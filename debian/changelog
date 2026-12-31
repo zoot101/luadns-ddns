@@ -1,3 +1,47 @@
+luadns-ddns (2.1.1-1) stable; urgency=medium
+
+  * Script will now exit if the DynDNS update fails or gives
+    an unexpected or invalid return status.
+
+  * Documented in the README and Manual the status codes
+    from the DynDNS2 protocol. The script regards "good" and
+    "nochg" as success, everything else is regarded as an
+    error.
+
+ -- Mark <mark9000@fastmail.org>  Fri, 18 Dec 2026 13:31:09 +0100
+
+luadns-ddns (2.1.0-1) stable; urgency=medium
+
+  * Simplified Script to use the Supported DynDNS2 protocol
+    instead of the full Luadns.com API.
+    - Simplification of the record update to just a single
+      curl call per record from numerous calls to both curl
+      and jq per record.
+    - Removed all API related calls, including the information
+      (-i) argument.
+    - Requires using an API key with the DynDNS Scope as
+      opposed to the full API scope.
+    - Configuration File unchanged.
+
+  * Simplifies the DDNS update procedure to a single curl call as
+    documented here:
+    - https://www.luadns.com/dyndns.html
+
+  * Script will also no longer immediately exit if the DDNS update
+    fails, this is to ensure the IP address is still sent via email
+    and the notification method if possible.
+
+  * Changed the wait after the Record is updated to a max of 7
+    attempts from 10 for a more manageable max of 4-5minutes.
+
+  * Other Changes:
+    - Removed [Install] section from systemd unit file to prevent
+      the Service from being "enabled" as the intent is for the
+      service to be purely timer driven.
+    - Removed dependence on jq as no longer required.
+
+ -- Mark <mark9000@fastmail.org>  Thu, 17 Dec 2026 21:08:31 +0100
+
 luadns-ddns (2.0.0-1) stable; urgency=medium
 
   * Large Update - Many sections of the script have been re-written.
