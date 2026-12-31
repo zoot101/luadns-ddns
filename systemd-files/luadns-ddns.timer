@@ -3,6 +3,7 @@
 
 [Unit]
 Description=Checks for a new Public IP every 5 minutes, and updates a record at Luadns.com if one is found.
+Documentation=man:luadns-ddns(1)
 
 [Timer]
 OnCalendar=*-*-* *:00,05,10,15,20,25,30,35,40,45,50,55:00
