@@ -1,7 +1,6 @@
 # Luadns-DDNS
 
-DDNS Client implemented as a Simple Bash Script that uses the [Luadns.com](https://luadns.com)
-[REST API](https://www.luadns.com/api.html), with email notifications.
+DDNS Client implemented as a Simple Bash Script that uses the [Luadns.com](https://luadns.com), with email notifications.
 
 Useful if you already have a domain hosted at [Luadns.com](https://luadns.com) and want to add single or multiple dynamic records.
 
@@ -24,6 +23,7 @@ A custom notification hook is also supported - an example is provided below for 
   - [Step 4 - Call the Script Directly](#step-4---call-the-script-directly)    
   - [Step 5 - Automation with Systemd](#step-5---automation-with-systemd)
   - [Step 5 for IPFire - Cron Setup](#step-5-for-ipfire---cron-setup)
+- [DynDNS2 Return Codes](#dyndns2-return-codes)    
 - [Further Examples](#further-examples)    
 - [Issues](#issues)
 
@@ -40,7 +40,7 @@ Public IP using 3 possible methods:
 3. Using a DNS Request. Certain well known DNS providers like **Cloudflare** or **Google** have DNS records than when queried return the IP of the sender. This can be much quicker than HTTP/HTTPs requests.
 
 It keeps track of the Public IP it receives from whichever of the above methods and monitors it for changes. If changes are detected, it will update a corresponding DNS Record or multiple DNS
-Records at **Luadns.com** using their REST API Server.
+Records at **Luadns.com** using the DynDNS2 protocol which is [officially supported.](https://www.luadns.com/dyndns.html)
 
 It is intended to be ran as a scheduled task via systemd or cron job. The default implementation (if installed by the package) is to run every 5 minutes.
 
@@ -69,12 +69,8 @@ following shape:
 * record-to-update3.mydomain.org    
 
 If multiple records are specified and they are **NOT** part of the same DNS **Zone**, the script will exit with an error. If it is desired to update records on multiple DNS **Zones**, then it
-is best create a different config file and use **-c** option as specified below.
-
-Luadns.com do mention using ddclient on their documentation (see below link), but since the author created a [Hook Script](https://github.com/zoot101/dehydrated-hook-luadns) for **dehydrated**
-for use with **Luadns.com**, it was a natural progression to create this DDNS update script. 
-
-* [https://www.luadns.com/dyndns.html](https://www.luadns.com/dyndns.html)
+is best create a different config file and use **-c** option as specified below. The script is implemented like this as its probably best to use multiple limited scope API keys to dynamically
+update records across different zones.
 
 Note that the script only supports Type A DNS Records (IPv4 Addressing Only), IPv6 (AAAA) is not supported.
 
@@ -87,9 +83,6 @@ Usage: luadns-ddns            [OPTIONS...]
                               whether an IP Change is detected
   -c, --config                Override the default config file. Could be useful to
                               update multiple records
-  -i, --info                  Querys the Luadns REST API Endpoints for the user details,
-                              zones, zone records and exits. Allows testing the login
-                              credentials and inspecting the Zone/Records.
   -h, --help                  Print help
 
 The script can also be called with no options like so:
@@ -112,7 +105,7 @@ page [HERE](https://github.com/zoot101/luadns-ddns/releases) and do the followin
 Note that it's better to use **apt** rather than **dpkg** so the dependencies will be automatically installed.
 
 ```bash
-sudo apt install ./luadns-ddns_2.0.0-1_amd64.deb
+sudo apt install ./luadns-ddns_2.1.0-1_amd64.deb
 ```
 During the package installation, the user is prompted to select a user other than root to run the script if desired.
 
@@ -124,8 +117,8 @@ First download the latest source code archive from the releases page [HERE](http
 and extract it, then do the below: 
 
 ```bash
-unzip luadns-ddns-2.0.0.zip      # For the Zip File
-tar xvf luadns-ddns-2.0.0.zip    # For the Tar File
+unzip luadns-ddns-2.1.0.zip      # For the Zip File
+tar xvf luadns-ddns-2.1.0.zip    # For the Tar File
 
 cd luadns-ddns
 
@@ -163,7 +156,7 @@ sudo systemctl daemon-reload
 
 Next ensure all dependencies are installed:
 
-* curl, jq, awk, dig
+* curl, awk, dig
 * mutt
 
 If on Debian, one can do the below.
@@ -183,8 +176,8 @@ the author), it is easy to get the script up and running, but the steps are
 a bit different (see below):
 
 ```bash
-unzip luadns-ddns-2.0.0.zip       # For the Zip File
-tar xvf luadns-ddns-2.0.0.tar.gz  # For the Tar File
+unzip luadns-ddns-2.1.0.zip       # For the Zip File
+tar xvf luadns-ddns-2.1.0.tar.gz  # For the Tar File
 
 cd luadns-ddns
 
@@ -232,7 +225,7 @@ To use this script the following is requried up front to being using it.
 * Ownership of a valid domain name    
 * Luadns servers (ns[1-4].luadns.net) configured for the Domain at your Domain Registrar   
 * API access enabled in the Luadns.com account settings    
-* A valid API Key created for the zone in question (record.example.org: example.org is the zone)    
+* A valid API Key created for the zone in question (record.example.org: example.org is the zone) with the **DynDNS** scope defined. 
 * A Type DNS Records (IPv4) created at Luadns.com for use with the script    
 
 The finer details about the above are not considered here and left up to the user.
@@ -646,6 +639,22 @@ wrong.
 To get the script running via cron on IPFire, see the below page:
 
 [https://github.com/zoot101/luadns-ddns/tree/main/docs/cron-examples](https://github.com/zoot101/luadns-ddns/tree/main/docs/cron-examples)
+
+# Dyndns2 Return Codes
+
+The script checks for either the **good** or **nochg** return codes, everything
+else is regarded as an error.
+
+This is shown in the below table:
+
+| Return code | Meaning | Suggested action |
+|---|---|---|
+| `good` | Update successful; IP address was changed. | Success. |
+| `nochg` | Update successful; IP address was already correct. | Success; no action needed. |
+| `badauth` | Invalid username or password. | Check credentials. |
+| `!donator` | Requested feature requires a paid/credited account. | Check account permissions. |
+| `badagent` | Invalid, missing, or blocked User-Agent/client. | Fix client identification or request format. |
+| `badsys` | Invalid update system parameter. | Check `system` parameter. |
 
 # Further Examples
 
