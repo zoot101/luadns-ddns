@@ -12,7 +12,3 @@ Type=oneshot
 UMask=002
 ExecStart=/usr/bin/luadns-ddns
 
-[Install]
-WantedBy=multi-user.target
-
-
