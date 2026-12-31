@@ -7,7 +7,7 @@
 ######################################
 
 # Script Version
-version="2.0.0"
+version="2.1.1"
 
 # Modern error handling
 set -euo pipefail
@@ -16,7 +16,7 @@ set -euo pipefail
 # Script Variables
 ######################################
 # Luadns API URL
-readonly luadns_api_url="https://api.luadns.com/v1"
+readonly luadns_ddns_host="app.luadns.com/nic/update"
 
 # Luadns Standard Nameservers
 readonly -a luadns_nameservers=( 
@@ -30,9 +30,6 @@ readonly -a luadns_nameservers=(
 readonly working_dir="/var/lib/luadns-ddns"
 readonly last_ip_check_file="${working_dir}/last-ip-check.txt"
 readonly last_update_status_file="${working_dir}/last-update-status.txt"
-
-# Wait between API calls
-readonly wait_time=3
 
 # Number of retries for curl
 readonly curl_retries=3
@@ -59,13 +56,6 @@ main() {
 
   # Print Greeting
   print_greeting
-
-  # Print User, Zone and Zone Records & Exit if -i, --info is used
-  if [[ "${print_info_arg}" == "yes" ]]; then
-    print_luadns_info
-    clean_up_logfiles
-    exit 0
-  fi
 
   # Check for Forced Update
   check_for_forced_update
@@ -132,25 +122,9 @@ query_nameserver() {
   dig_cmd @"${auth_server}" A "${name}" | tr -d '"' | grep -Fxq "${content}"
 }
 
-# Curl Command For API Calls (Use Non-Default Interface if Specified)
-curl_api_call() {
-  if [[ -z "${outgoing_interface_ip}" ]]; then
-    curl --silent --show-error --retry "$curl_retries" -u "${luadns_email}:${luadns_api_key}" \
-                                                     -H 'Accept: application/json' "$@"
-  else
-    curl --interface "${outgoing_interface_ip}" --silent --show-error --retry "$curl_retries" \
-                      -u "${luadns_email}:${luadns_api_key}" -H 'Accept: application/json' "$@"
-  fi
-}
-
-# Function to check if a Variable is a number >= 0
-is_number() {
-  local number_regex='^[0-9]+$'
-  if ! [[ "$1" =~ $number_regex ]]; then
-    return 1
-  else
-    return 0
-  fi
+# Curl Command For DDNS Update
+curl_cmd() {
+  curl --retry $curl_retries -s -w '\n%{http_code}' "$@"
 }
 
 # Unset all Vars
@@ -160,7 +134,6 @@ unset_all_vars() {
   using_custom_config=
   force_update_arg=
   force_update=
-  print_info_arg=
 
   # Config File Variables
   config_file0=
@@ -216,11 +189,6 @@ parse_arguments() {
         force_update_arg="yes"
       ;;
 
-      # Print Information Argument
-      -i|--info)
-        print_info_arg="yes"
-      ;;
-
       # Help Message
       -h|--help)
         print_help
@@ -238,7 +206,6 @@ parse_arguments() {
   # Check For Undefined Args
   if [[ -z "${using_custom_config}" ]]; then using_custom_config="no"; fi
   if [[ -z "${force_update_arg}" ]]; then force_update_arg="no"; fi
-  if [[ -z "${print_info_arg}" ]]; then print_info_arg="no"; fi
 }
 
 # Print a Quick Help Message and Exit
@@ -250,9 +217,6 @@ print_help() {
   log "                              whether an IP Change is detected"
   log "  -c, --config                Override the default config file. Could be useful to"
   log "                              update multiple records"
-  log "  -i, --info                  Querys the Luadns REST API Endpoints for the user details,"
-  log "                              zones, zone records and exits. Allows testing the login"
-  log "                              credentials and inspecting the Zone/Records."
   log "  -h, --help                  Print help"
   log ""
   log "Manual Entries:"
@@ -263,7 +227,7 @@ print_help() {
 
 # Check Essential Dependencies are Installed
 check_dependencies() {
-  local dependencies=( "curl" "jq" "mktemp" "grep" "date" "dig" "mktemp" "tee" "sleep")
+  local dependencies=( "curl" "mktemp" "grep" "date" "dig" "mktemp" "tee" "sleep")
   for cmd in "${dependencies[@]}"; do
     if ! command -v "${cmd}" &>/dev/null; then
       error "${cmd} is not installed/found in \$PATH - Exiting"
@@ -438,7 +402,6 @@ print_greeting() {
   log_to_email "# Luadns.com DDNS Version:" "${version}"
   log_to_email "##############################"
   log_to_email "Initialized at $(date +%H:%M:%S) on $(date +%d/%m/%Y)"
-  log_to_email " * Luadns.com API URL:" "${luadns_api_url}"
   if [[ -n "${system_hostname}" ]]; then log_to_email " * Hostname: ${system_hostname}"; fi
   if [[ -n "${os_name}" ]]; then log_to_both " * Host OS: ${os_name}"; fi
   log_to_email "Input Options:"
@@ -608,188 +571,56 @@ check_for_ip_change() {
 ######################################
 # LuaDNS.com Related Functions 
 ######################################
-# Official Documentation is https://www.luadns.com/api.html
-
-# Check the Zone is hosted at Luadns.com
-check_zone_is_valid() {
-  local zone="${1}"
-
-  # Get Number of Nameservers
-  N_luadns_nameservers=${#luadns_nameservers[@]}
-  # Step Through Each of the Luadns Nameservers
-  for ((i=0; i<=(N_luadns_nameservers-1); i++)); do
-    if dig @"${luadns_nameservers[$i]}" +short NS "${zone}" &> /dev/null; then
-      log_to_email " * Got Valid NS records for" "${zone}" "from" "${luadns_nameservers[$i]}"
-      break
-    elif [[ $i == $((N_luadns_nameservers-1)) ]]; then
-      log_to_both "No NS records found at Luadns for" "${zone}" "- Exiting"
-      notify_and_record_warning
-      exit 1
-    else
-      log_to_email " * Could Not Obtain NS records for" "${zone}" "from" "${luadns_nameservers[$i]}" "- Trying Next Server"
-      sleep 1
-    fi
-  done
-}
-
-# Validate that valid json data was received from the LuaDNS API
-check_response_was_valid() {
-  if ! jq -e . >/dev/null <<<"$1"; then
-    log_to_both " * Invalid JSON returned from LuaDNS API - Exiting"
-    notify_and_record_warning
-    exit 1
-  fi
-}
-
-# Get the Zone ID
-luadns_get_zone_id() {
-  local response
-  local luadns_zone_name="${1}"
-  if ! response="$(curl_api_call "${luadns_api_url}"/zones)"; then response="invalid";fi
-  check_response_was_valid "${response}"
-
-  # Parse Response with jq command to pick out the Zone ID & Check if it's a number
-  if ! zone_id="$(jq -r --arg zone "$luadns_zone_name" '.[] | select(.name==$zone).id' <<<"${response}")"; then zone_id="invalid"; fi
-  if ! is_number "${zone_id}"; then
-    log_to_both " * Zone ID could not be obtained - Problem with API Key?"
-    notify_and_record_warning
-    exit 1
-  else
-    log_to_email " * Got Valid Zone ID for ${luadns_zone_name} from LuaDNS API"
-  fi
-
-  # Add some wait time to space out API Calls
-  sleep $wait_time
-}
-
-# Get the Record ID for a given record using the Luadns.com API
-luadns_get_record_id() {
-  local luadns_zone_id="${1}"
-  local luadns_record_name="${2}"
-  local response
-
-  # Add trailing dot if not present - required for the Record ID
-  if [[ "${luadns_record_name:0-1}" != "." ]]; then luadns_record_name+="."; fi
-
-  # Get the record id for the above record using the API & Check Response
-  if ! response="$(curl_api_call "${luadns_api_url}/zones/${luadns_zone_id}/records")"; then response="invalid"; fi
-  check_response_was_valid "${response}" 
-
-  # Process the json data received to select A Type & Name & Check Response
-  if ! record_id="$(jq -r --arg record_name "${luadns_record_name}" \
-                          --arg record_type "A" \
-                    '.[] | select(.name==$record_name and .type==$record_type).id' <<<"${response}")"; then
-    log_to_both " * Error getting Record ID from received json - Does the record exist?"
-    notify_and_record_warning
-    exit 1
-  fi
-  if is_number "${record_id}"; then
-    log_to_email "    - Got Valid Record ID"
-  fi
-
-  # Add some wait time to space out API Calls
-  sleep $wait_time
-}
-
-# Update the DNS Record
-luadns_update_record() {
-  local zone_id="${1}" 
-  local record_name="${2}"
-  local record_content="${3}"
-  local record_id="${4}" 
-  local response success_check json_payload
-
-  # Check for Trailing dot, if it's not there add it - Required for Record ID
-  if [[ "${record_name:0-1}" != "." ]]; then record_name="${record_name}""."; fi
-
-  # Update Record as per official API Documentation & Check Response
-  # Note that --argjson is needed when "id": 12 is expected instead of "id": "12"
-  json_payload="$( jq -n --argjson zone_id "$zone_id" --arg name "$record_name" \
-                         --argjson record_id "$record_id" --arg content "$record_content" \
-    '{
-       zone_id: $zone_id,
-       id: $record_id,
-       name: $name,
-       type: "A",
-       content: $content
-     }'
-  )"
-
-  # Do the Record Update using the API Documentation & Check Response is Valid
-  if ! response="$( curl_api_call -X PUT --data "${json_payload}" "${luadns_api_url}/zones/${zone_id}/records/${record_id}")"; then response=null; fi
-  check_response_was_valid "${response}"
-
-  # Check for the same public IP given in the response 
-  if ! success_check=$(jq -r ".content" <<<"${response}"); then success_check=null; fi
-  if [[ "${success_check}" == "${record_content}" ]]; then
-    log_to_email "    - Record updated to ${record_content}"
-  else
-
-    # NOTE: Might be better to retry the update here...
-    log_to_both " * Problem Updating Record - Exiting"
-    notify_and_record_warning
-    exit 1
-  fi
-
-  # Add some wait time to space out API Calls
-  sleep $wait_time
-}
+# Official Documentation: https://www.luadns.com/dyndns.html
 
 # Update the Record(s)
 update_dns_records() {
+  local response http_code body email_formatted
 
+  # Replace the "@" with "%40" - Endpoint does not like "@"
+  email_formatted="${luadns_email//@/%40}"
   log_to_email "Updating DNS Record(s)..."
-
-  # Step 1: Check Zone is Hosted at Luadns.com. Query NS Records
-  check_zone_is_valid "${dns_zone_name}"
-
-  # Step 2: Get the Zone ID
-  luadns_get_zone_id "${dns_zone_name}"
 
   # Step 3: Update Each of the Records: Get the Record ID & Then do the update
   local N_records=${#dns_record_names[@]}
   for ((i=0; i<=(N_records-1); i++)); do
     log_to_email " * Updating Record $((i+1))/$N_records: ${dns_record_names[$i]}..."
-    luadns_get_record_id "${zone_id}" "${dns_record_names[$i]}"
-    luadns_update_record "${zone_id}" "${dns_record_names[$i]}" "${public_ip}" "${record_id}"
+
+    # Build the URL for the Curl Call
+    luadns_ddns_url="https://${email_formatted}:${luadns_api_key}@${luadns_ddns_host}?hostname=${dns_record_names[$i]}&myip=${public_ip}"
+
+    # Do the Curl Call
+    response="$(curl_cmd "${luadns_ddns_url}")"
+    http_code=$(tail -n1 <<< "${response}")
+    body=$(sed '$d' <<<"${response}" )
+
+    if [[ "${http_code}" = "200" ]]; then
+      case "${body}" in
+        good*)
+          log_to_email " * DNS Update OK: ${body}"
+          ;;
+        nochg*)
+          log_to_email " * DNS Unchanged: ${body}"
+          ;;
+        badauth*)
+          log_to_email " * ERROR: Luadns Authentication failed"
+          log_to_both " * Luadns.com Authentication Failed - Exiting"
+          notify_and_record_warning
+          ;;
+        *)
+          log_to_email " * ERROR: Unexpected response: ${body}"
+          log_to_both " * Unexpected Response from Luadns.com - Exiting"
+          notify_and_record_warning
+          ;;
+      esac
+    else
+      log_to_email " * ERROR: HTTP status ${http_code}"
+      log_to_both " * HTTP Error from Luadns.com - Exiting"
+      notify_and_record_warning
+    fi
+
   done
   log_to_email ""
-}
-
-# Print Luadns.com Information and Exit
-print_luadns_info() {
-
-  log "Querying Luadns.com REST API Information Endpoints"
-
-  # Step 1: Check Zone is Hosted at Luadns.com. Query NS Records
-  check_zone_is_valid "${dns_zone_name}"
-
-  # Step 2: Get the Zone ID
-  luadns_get_zone_id "${dns_zone_name}"
-
-  # Query Each of the Endpoints [No Error Checking is done here]
-  # 1. User Information
-  log " * Querying User Information Endpoint..."
-  log " * ${luadns_api_url}/users/me"
-  log " * Json Response is shown below:"
-  curl_api_call "${luadns_api_url}/users/me" | jq || true
-  sleep $wait_time
-  log ""
-
-  # 2. Zones Information
-  log " * Querying the Zone Information Endpoint..."
-  log " * ${luadns_api_url}/zones"
-  log " * Json Response is shown below:"
-  curl_api_call "${luadns_api_url}/zones" | jq || true
-  log ""
-  sleep $wait_time
-
-  # 3. Zone Information for what's in the Config File
-  log " * Querying the Zone Information: ${dns_zone_name} Endpoint..."
-  log " * ${luadns_api_url}/zones/${zone_id}"
-  log " * Json Response is shown below:"
-  curl_api_call "${luadns_api_url}/zones/${zone_id}" | jq || true
-  log ""
 }
 
 ######################################
@@ -801,8 +632,8 @@ verify_dns_records() {
   local record dns_wait_time
   local N_nameservers=${#luadns_nameservers[@]}
   local N_records=${#dns_record_names[@]}
-  local delay_time=2
-  local retries=10
+  local delay_time=5
+  local retries=7
   local i=0
   local j=0
   local k=0
